@@ -1,84 +1,101 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { voiceSpeakInputSchema } from '../../../../lib/validators';
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
+    console.log('🎤 Voice API called with:', body);
     
-    // Validate input with Zod
-    const validatedInput = voiceSpeakInputSchema.parse(body);
-    const { voiceId, text } = validatedInput;
-
-    // TODO: Replace with OpenAI/ElevenLabs TTS call
-    // In production, this would:
-    // 1. Call TTS API with voiceId and text
-    // 2. Return actual audio URL from the service
-    // 3. Optionally store audio in media layer for caching
+    const { voiceId, text } = body;
     
-    // For now, generate a placeholder audio (short beep) as a data URL
-    // This creates a simple sine wave beep as a base64 data URL
-    const generateBeepDataUrl = () => {
-      const sampleRate = 44100;
-      const duration = 2; // 2 seconds
-      const frequency = 440; // A4 note
-      const samples = sampleRate * duration;
-      const buffer = new ArrayBuffer(44 + samples * 2);
-      const view = new DataView(buffer);
-      
-      // WAV header
-      const writeString = (offset: number, string: string) => {
-        for (let i = 0; i < string.length; i++) {
-          view.setUint8(offset + i, string.charCodeAt(i));
-        }
-      };
-      
-      writeString(0, 'RIFF');
-      view.setUint32(4, 36 + samples * 2, true);
-      writeString(8, 'WAVE');
-      writeString(12, 'fmt ');
-      view.setUint32(16, 16, true);
-      view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
-      view.setUint32(24, sampleRate, true);
-      view.setUint32(28, sampleRate * 2, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
-      writeString(36, 'data');
-      view.setUint32(40, samples * 2, true);
-      
-      // Generate sine wave
-      let offset = 44;
-      for (let i = 0; i < samples; i++) {
-        const sample = Math.sin(2 * Math.PI * frequency * i / sampleRate) * 0.3;
-        view.setInt16(offset, sample * 0x7FFF, true);
-        offset += 2;
-      }
-      
-      // Convert to base64 data URL instead of blob URL
-      const uint8Array = new Uint8Array(buffer);
-      const base64 = Buffer.from(uint8Array).toString('base64');
-      return `data:audio/wav;base64,${base64}`;
-    };
-
-    // Create placeholder audio as data URL
-    const audioUrl = generateBeepDataUrl();
-
-    return NextResponse.json({
-      audioUrl
-    });
-
-  } catch (error) {
-    console.error('Voice speak API error:', error);
-    
-    if (error instanceof Error && error.name === 'ZodError') {
+    if (!voiceId || !text) {
       return NextResponse.json(
-        { error: 'Invalid input parameters' },
+        { error: 'Missing voiceId or text' },
         { status: 400 }
       );
     }
 
+    console.log('🎤 Generating REAL speech for text:', text.substring(0, 50) + '...');
+
+    // Check if we have OpenAI API key
+    const openaiKey = process.env.OPENAI_API_KEY;
+    if (!openaiKey) {
+      console.error('❌ Missing OPENAI_API_KEY');
+      return NextResponse.json(
+        { error: 'OpenAI API key not configured' },
+        { status: 500 }
+      );
+    }
+
+    console.log('🔑 OpenAI key found, length:', openaiKey.length);
+
+    // Use OpenAI TTS to generate actual speech
+    try {
+      console.log(' Calling OpenAI TTS API...');
+      
+      const ttsPayload = {
+        model: 'tts-1',
+        input: text,
+        voice: 'alloy',
+        response_format: 'mp3',
+        speed: 1.0
+      };
+      
+      console.log('📤 TTS payload:', JSON.stringify(ttsPayload, null, 2));
+      
+      const response = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${openaiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(ttsPayload),
+      });
+
+      console.log('📡 OpenAI response status:', response.status);
+      console.log('📡 OpenAI response headers:', Object.fromEntries(response.headers.entries()));
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error('❌ OpenAI TTS failed:', response.status, errorText);
+        throw new Error(`OpenAI TTS failed: ${response.status} - ${errorText}`);
+      }
+
+      // Get the audio data
+      const audioBuffer = await response.arrayBuffer();
+      console.log('✅ OpenAI TTS successful, audio size:', audioBuffer.byteLength);
+
+      // Convert to base64 data URL
+      const base64 = Buffer.from(audioBuffer).toString('base64');
+      const audioUrl = `data:audio/mp3;base64,${base64}`;
+
+      console.log('✅ Real speech generated successfully, URL length:', audioUrl.length);
+
+      return NextResponse.json({
+        audioUrl,
+        message: 'Real speech generated using OpenAI TTS',
+        audioSize: audioBuffer.byteLength,
+        success: true
+      });
+
+    } catch (openaiError) {
+      console.error('❌ OpenAI TTS error:', openaiError);
+      console.error('❌ Error details:', {
+        name: openaiError.name,
+        message: openaiError.message,
+        stack: openaiError.stack
+      });
+      
+      // Return error instead of fallback beep
+      return NextResponse.json({
+        error: 'OpenAI TTS failed: ' + openaiError.message,
+        fallback: false
+      }, { status: 500 });
+    }
+
+  } catch (error) {
+    console.error('❌ Voice speak API error:', error);
     return NextResponse.json(
-      { error: 'Failed to generate speech' },
+      { error: 'Failed to generate speech: ' + (error as Error).message },
       { status: 500 }
     );
   }
